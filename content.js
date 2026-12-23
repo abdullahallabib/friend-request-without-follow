@@ -152,49 +152,103 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.s
     return fn() || null;
   }
 
+  // The "..." more-options button in the profile header, nearest the anchor.
+  function findMoreButton(anchor) {
+    const hits = clickables(document).filter((el) => {
+      const t = elText(el);
+      const r = el.getBoundingClientRect();
+      const near = !anchor || Math.abs(r.top + r.height / 2 - anchor.y) < 200;
+      return near && (t.includes('more options') || t.includes('see options') ||
+        t.includes('more actions') || t.includes('আরও অপশন') ||
+        t.includes('অপশন দেখুন') || t === 'more' || t === 'options');
+    });
+    if (!hits.length || !anchor) return hits[0] || null;
+    hits.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return Math.hypot(ra.left - anchor.x, ra.top - anchor.y) -
+             Math.hypot(rb.left - anchor.x, rb.top - anchor.y);
+    });
+    return hits[0];
+  }
+
+  function pressEscape() {
+    document.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Escape', code: 'Escape', bubbles: true }));
+  }
+
+  // Facebook profile headers often have no Following button at all:
+  // Unfollow lives inside the "..." menu. Open it and use that.
+  async function unfollowViaMoreMenu(anchor) {
+    const more = findMoreButton(anchor);
+    if (!more) return { ok: false, reason: 'no-more-button' };
+    more.click();
+    const item = await waitFor(
+      () => findButton(LABELS.unfollow, document, null) ||
+            findButton(LABELS.follow, document, null), 4000, 300
+    );
+    if (!item) {
+      pressEscape();
+      return { ok: false, reason: 'menu-no-unfollow' };
+    }
+    if (textMatches(elText(item), LABELS.follow) &&
+        !textMatches(elText(item), LABELS.unfollow)) {
+      pressEscape();
+      return { ok: true, reason: 'already-not-following' };
+    }
+    item.click();
+    await sleep(1200);
+    // Verify by reopening the menu: it should now offer Follow.
+    const more2 = findMoreButton(anchor);
+    if (!more2) return { ok: true, reason: 'unfollowed-menu' };
+    more2.click();
+    const check = await waitFor(
+      () => findButton(LABELS.follow, document, null) ||
+            findButton(LABELS.unfollow, document, null), 4000, 300
+    );
+    pressEscape();
+    if (check && textMatches(elText(check), LABELS.unfollow)) {
+      return { ok: false, reason: 'still-following' };
+    }
+    return { ok: true, reason: 'unfollowed-menu' };
+  }
+
   // Unfollow on the profile page we are currently on.
   // anchor = where the Add/Cancel button is, to stay in the profile header.
+  // Returns { ok, reason } so failures can be explained, not guessed.
   async function unfollowHere(anchor) {
     const followingBtn = await waitFor(
-      () => findButton(LABELS.following, document, anchor), 10000
+      () => findButton(LABELS.following, document, anchor), 6000
     );
     if (!followingBtn) {
-      // No Following button: either already not following, or UI changed.
-      return !!findButton(LABELS.follow, document, anchor);
+      if (findButton(LABELS.follow, document, anchor)) {
+        return { ok: true, reason: 'already-not-following' };
+      }
+      return unfollowViaMoreMenu(anchor);
     }
 
     followingBtn.click();
     await sleep(900);
 
-    let unfollowItem = await waitFor(
+    const unfollowItem = await waitFor(
       () => findButton(LABELS.unfollow, document, null), 3000, 300
     );
     if (unfollowItem) {
       unfollowItem.click();
     } else if (!findButton(LABELS.following, document, anchor)) {
-      return true; // Following button toggled straight to Follow.
+      return { ok: true, reason: 'toggled-to-follow' };
     } else {
-      // Fallback: the "..." more-options menu in the profile header.
-      const more = clickables(document).find((el) => {
-        const t = elText(el);
-        const r = el.getBoundingClientRect();
-        const near = !anchor || Math.abs(r.top - anchor.y) < 160;
-        return near && (t.includes('more options') || t.includes('আরও অপশন') || t === 'more');
-      });
-      if (more) {
-        more.click();
-        unfollowItem = await waitFor(
-          () => findButton(LABELS.unfollow, document, null), 3000, 300
-        );
-        if (unfollowItem) unfollowItem.click();
-      }
+      pressEscape();
+      await sleep(500);
+      return unfollowViaMoreMenu(anchor);
     }
 
-    // Verify: Following gone (Follow may appear instead).
     const done = await waitFor(
       () => !findButton(LABELS.following, document, anchor), 6000, 400
     );
-    return !!done;
+    return done
+      ? { ok: true, reason: 'unfollowed' }
+      : { ok: false, reason: 'still-following' };
   }
 
   async function handleAddClick(addBtn) {
@@ -234,10 +288,13 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.s
     await sleep(700);
 
     if (isMainProfile) {
-      const ok = await unfollowHere(anchor);
-      toast(ok
+      const res = await unfollowHere(anchor);
+      chrome.runtime.sendMessage(
+        { type: 'record-result', ok: res.ok, reason: res.reason, url: targetUrl },
+        () => void chrome.runtime.lastError);
+      toast(res.ok
         ? 'Request গেছে, follow করা হয়নি।'
-        : 'Request গেছে, কিন্তু unfollow করা যায়নি — নিজে একবার দেখো।', ok);
+        : 'Request গেছে, কিন্তু unfollow করা যায়নি — নিজে একবার দেখো।', res.ok);
     } else {
       // People You May Know / search card: unfollow from the profile
       // in a background tab, one at a time.
@@ -275,13 +332,16 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.s
         () => findButton(LABELS.cancelRequest, document, null), 12000
       );
       if (!pending) {
-        chrome.runtime.sendMessage({ type: 'unfollow-done', ok: false });
+        chrome.runtime.sendMessage(
+          { type: 'unfollow-done', ok: false, reason: 'request-not-pending' });
         return;
       }
-      const ok = await unfollowHere(centerOf(pending));
-      chrome.runtime.sendMessage({ type: 'unfollow-done', ok });
+      const res = await unfollowHere(centerOf(pending));
+      chrome.runtime.sendMessage(
+        { type: 'unfollow-done', ok: res.ok, reason: res.reason });
     } catch (e) {
-      chrome.runtime.sendMessage({ type: 'unfollow-done', ok: false });
+      chrome.runtime.sendMessage(
+        { type: 'unfollow-done', ok: false, reason: 'error' });
     }
   });
 }

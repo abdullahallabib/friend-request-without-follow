@@ -22,15 +22,15 @@ function processQueue() {
         return;
       }
       activeTabId = tab.id;
-      const timer = setTimeout(() => finish(tab.id, false), 45000);
+      const timer = setTimeout(() => finish(tab.id, false, 'timeout'), 45000);
       jobsByTab.set(tab.id, { url: job.url, openerTabId: job.openerTabId, timer });
     });
   }, 1500);
 }
 
-function notify(job, ok) {
+function notify(job, ok, reason) {
   chrome.storage.local.set({
-    lastAction: { ok, url: job.url, at: Date.now() }
+    lastAction: { ok, reason: reason || null, url: job.url, at: Date.now() }
   });
   if (job.openerTabId != null) {
     chrome.tabs.sendMessage(job.openerTabId, { type: 'unfollow-result', ok }, () => {
@@ -39,14 +39,14 @@ function notify(job, ok) {
   }
 }
 
-function finish(tabId, ok) {
+function finish(tabId, ok, reason) {
   const job = jobsByTab.get(tabId);
   if (!job) return;
   clearTimeout(job.timer);
   jobsByTab.delete(tabId);
   if (activeTabId === tabId) activeTabId = null;
   chrome.tabs.remove(tabId, () => void chrome.runtime.lastError);
-  notify(job, ok);
+  notify(job, ok, reason);
   setTimeout(processQueue, 1000);
 }
 
@@ -59,7 +59,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const job = sender.tab ? jobsByTab.get(sender.tab.id) : null;
     sendResponse(job ? { url: job.url } : null);
   } else if (msg.type === 'unfollow-done' && sender.tab) {
-    finish(sender.tab.id, !!msg.ok);
+    finish(sender.tab.id, !!msg.ok, msg.reason);
+  } else if (msg.type === 'record-result') {
+    chrome.storage.local.set({
+      lastAction: { ok: !!msg.ok, reason: msg.reason || null,
+                    url: msg.url || null, at: Date.now() }
+    });
   }
 });
 
@@ -69,6 +74,6 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearTimeout(job.timer);
   jobsByTab.delete(tabId);
   if (activeTabId === tabId) activeTabId = null;
-  notify(job, false);
+  notify(job, false, 'tab-closed');
   setTimeout(processQueue, 1000);
 });
