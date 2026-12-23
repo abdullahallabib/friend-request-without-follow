@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<title>Friend Request Without Follow</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <h1>Request Without Follow</h1>
+  <label class="row">
+    <span>Auto-unfollow</span>
+    <input type="checkbox" id="enabled">
+  </label>
+  <p class="hint">
+    তুমি নিজে <b>Add Friend</b> চাপবে — profile থেকে হোক বা
+    People You May Know থেকে। Request যাওয়ার সাথে সাথে extension
+    unfollow করে দেবে। Request থেকে যাবে, follow থাকবে না।
+  </p>
+  <p class="hint">
+    আগে থেকে follow করা থাকলে extension সেটা ছোঁবে না।
+    নিজে থেকে কাউকে request পাঠায় না, request cancel করে না,
+    unfriend করে না।
+  </p>
+  <p id="last" class="last"></p>
+  <script src="popup.js"></script>
+</body>
+</html>
