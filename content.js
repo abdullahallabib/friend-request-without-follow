@@ -1,287 +1,215 @@
-'use strict';
-/*
- * Friend Request Without Follow
- * You click "Add Friend" yourself. Right after Facebook confirms the
- * request, this unfollows the person, so the request stays pending
- * but you are not following them.
- * It never sends a request by itself, never cancels a request and
- * never unfriends anyone.
- */
-
-const LABELS = {
-  add: ['add friend', 'add as friend', 'বন্ধু যোগ করুন', 'বন্ধু হিসেবে যোগ করুন'],
-  following: ['following', 'ফলো করছেন', 'অনুসরণ করছেন'],
-  follow: ['follow', 'ফলো করুন', 'অনুসরণ করুন'],
-  unfollow: ['unfollow', 'আনফলো করুন', 'অনুসরণ বন্ধ করুন'],
-  cancelRequest: [
-    'cancel request', 'request sent', 'requested',
-    'অনুরোধ বাতিল করুন', 'অনুরোধ পাঠানো হয়েছে', 'অনুরোধ করা হয়েছে'
-  ]
-};
-
-const RESERVED = new Set([
-  '', 'friends', 'watch', 'marketplace', 'groups', 'gaming', 'events',
-  'messages', 'notifications', 'search', 'settings', 'help', 'pages',
-  'people', 'photo', 'photos', 'video', 'videos', 'reels', 'stories',
-  'bookmarks', 'memories', 'saved', 'jobs', 'dating', 'live', 'me',
-  'login', 'recover', 'policies', 'privacy', 'terms', 'about', 'ads',
-  'business', 'creators', 'fundraisers', 'offers', 'weather', 'news'
-]);
-
-function normText(s) {
-  return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function textMatches(text, labels) {
-  const t = normText(text);
-  if (!t) return false;
-  return labels.some((label) => t === label || t.startsWith(label + ' '));
-}
-
-function normalizeProfileUrl(href) {
-  try {
-    const u = new URL(href, 'https://www.facebook.com');
-    if (!/(^|\.)facebook\.com$/.test(u.hostname)) return null;
-    if (u.pathname === '/profile.php') {
-      const id = u.searchParams.get('id');
-      return id ? 'https://www.facebook.com/profile.php?id=' + id : null;
-    }
-    const parts = u.pathname.split('/').filter(Boolean);
-    if (parts.length !== 1 || RESERVED.has(parts[0].toLowerCase())) return null;
-    return 'https://www.facebook.com/' + parts[0];
-  } catch (e) {
-    return null;
-  }
-}
-
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { normText, textMatches, normalizeProfileUrl, LABELS };
-}
-
-if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.storage) {
-  let enabled = true;
-  const recent = new Map(); // profileUrl -> timestamp, dedupe double clicks
-
-  chrome.storage.local.get({ enabled: true }, (v) => { enabled = v.enabled !== false; });
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.enabled) enabled = changes.enabled.newValue !== false;
-  });
-
+// Friend Request Without Follow v3
+// You click Add Friend himself. Extension opens ONLY that exact
+// profile in a background tab, verifies it is the same profile, waits
+// and refreshes for up to ~60s for the Following button, unfollows,
+// and reports honestly if it never appears (e.g. locked profile).
+(() => {
+  'use strict';
+  if (!chrome.runtime || !chrome.runtime.id) return;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const RESERVED = new Set(['friends','groups','watch','marketplace','gaming',
+    'events','pages','search','notifications','messages','settings','help',
+    'login','photo','photos','videos','reels','stories','bookmarks',
+    'memories','saved','people','hashtag','sharer','dialog']);
 
-  function toast(message, ok) {
-    const old = document.getElementById('frnf-toast');
-    if (old) old.remove();
-    const el = document.createElement('div');
-    el.id = 'frnf-toast';
-    el.textContent = message;
-    el.style.cssText = [
-      'position:fixed', 'left:50%', 'bottom:28px', 'transform:translateX(-50%)',
-      'z-index:2147483647', 'max-width:88vw', 'padding:10px 16px',
-      'border-radius:10px', 'font:600 14px/1.4 system-ui,sans-serif',
-      'color:#fff', 'box-shadow:0 6px 24px rgba(0,0,0,.35)',
-      'background:' + (ok === false ? '#b3261e' : '#1b5e20')
-    ].join(';');
-    document.body.appendChild(el);
-    setTimeout(() => el.remove(), 5500);
+  function profileUrl(href) {
+    try {
+      const u = new URL(href, location.origin);
+      if (!/(^|\.)facebook\.com$/.test(u.hostname)) return null;
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts.length !== 1) return null;
+      if (parts[0] === 'profile.php') {
+        const id = u.searchParams.get('id');
+        return id ? `https://www.facebook.com/profile.php?id=${id}` : null;
+      }
+      if (RESERVED.has(parts[0].toLowerCase())) return null;
+      return `https://www.facebook.com/${parts[0]}`;
+    } catch { return null; }
   }
-
-  function visible(el) {
-    if (!el || !el.isConnected) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+  function label(el) {
+    return norm(el.getAttribute && el.getAttribute('aria-label')) ||
+           norm(el.innerText || el.textContent);
   }
-
   function clickables(root) {
-    return Array.from((root || document).querySelectorAll(
-      'button, [role="button"], [role="menuitem"], a[role="button"]'
-    )).filter(visible);
+    return [...root.querySelectorAll('[role="button"],[role="menuitem"],button')]
+      .filter((el) => el.getClientRects().length);
   }
-
-  function elText(el) {
-    return normText(el.getAttribute('aria-label') || el.innerText || el.textContent);
+  function findByLabel(root, labels, maxTop) {
+    return clickables(root).find((el) => {
+      if (maxTop && el.getBoundingClientRect().top > maxTop) return false;
+      const l = label(el);
+      return labels.some((x) => l === x || l.startsWith(x + ' '));
+    }) || null;
   }
-
-  // Find a visible button whose text matches one of the labels.
-  // If anchor {x,y} is given, pick the one closest to it (profile header),
-  // so suggestion cards elsewhere on the page are never touched.
-  function findButton(labels, root, anchor) {
-    const hits = clickables(root).filter((el) => textMatches(elText(el), labels));
-    if (!hits.length) return null;
-    if (!anchor) {
-      hits.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-      return hits[0];
-    }
-    hits.sort((a, b) => {
-      const ra = a.getBoundingClientRect();
-      const rb = b.getBoundingClientRect();
-      const da = Math.hypot(ra.left + ra.width / 2 - anchor.x, ra.top + ra.height / 2 - anchor.y);
-      const db = Math.hypot(rb.left + rb.width / 2 - anchor.x, rb.top + rb.height / 2 - anchor.y);
-      return da - db;
-    });
-    return hits[0];
-  }
-
-  function centerOf(el) {
+  function realClick(el) {
     const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const opts = { bubbles: true, cancelable: true, view: window,
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    for (const t of ['pointerdown','mousedown','pointerup','mouseup','click'])
+      el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, opts));
+  }
+  async function waitFor(fn, timeout, step = 400) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) { const v = fn(); if (v) return v; await sleep(step); }
+    return fn();
+  }
+  function toast(msg, ok) {
+    document.getElementById('frwf-toast')?.remove();
+    const d = document.createElement('div');
+    d.id = 'frwf-toast'; d.textContent = msg;
+    d.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);' +
+      'z-index:2147483647;padding:12px 18px;border-radius:10px;color:#fff;' +
+      'font:600 15px system-ui;box-shadow:0 4px 18px rgba(0,0,0,.35);background:' +
+      (ok ? '#1a7f37' : '#b3261e');
+    document.body.appendChild(d);
+    setTimeout(() => d.remove(), 8000);
   }
 
-  // Profile link inside the card that contains the Add button, if any.
-  function cardProfileUrl(addBtn) {
+  // Exact card owner: name link whose visible text matches the name in
+  // the Add Friend button's aria-label ("Add Friend <name>").
+  function cardTarget(addBtn) {
+    const name = label(addBtn).replace(/^add friend\s*/, '');
     let node = addBtn;
-    for (let i = 0; i < 10 && node; i++) {
+    for (let i = 0; i < 12 && node; i++) {
       node = node.parentElement;
       if (!node) break;
-      const links = node.querySelectorAll('a[href]');
-      for (const a of links) {
-        const url = normalizeProfileUrl(a.href);
-        if (url && normText(a.innerText).length > 1) return { url, card: node };
+      const adds = clickables(node).filter((el) => label(el).startsWith('add friend'));
+      if (adds.length > 1) break;
+      const links = [...node.querySelectorAll('a[href]')]
+        .map((a) => ({ url: profileUrl(a.href) ? a.href.split('#')[0] : null, text: norm(a.innerText || a.textContent) }))
+        .filter((x) => x.url && x.text.length > 1);
+      const exact = links.find((x) => name &&
+        (x.text === name || name.startsWith(x.text) || x.text.startsWith(name)));
+      if (exact) return { url: exact.url, card: node, name };
+    }
+    return null; // never guess a random link
+  }
+
+  async function clickUnfollow(following) {
+    realClick(following);
+    const item = await waitFor(() => {
+      const menu = document.querySelector(
+        '[role="menu"],[aria-label="Following options and controls"]');
+      return menu && findByLabel(menu, ['unfollow']);
+    }, 4000, 300);
+    if (!item) return { ok: false, reason: 'menu-no-unfollow' };
+    realClick(item);
+    await sleep(3000);
+    return findByLabel(document, ['following'], 700)
+      ? { ok: false, reason: 'still-following' }
+      : { ok: true, reason: 'unfollowed' };
+  }
+
+  // Background job tab: verify exact profile, then wait/refresh loop.
+  async function jobRun(expectedUrl, expectedName) {
+    if (expectedName) {
+      const h1 = await waitFor(() => document.querySelector('h1'), 6000);
+      const shown = norm(h1 && h1.innerText);
+      if (!shown || !(shown === expectedName || shown.startsWith(expectedName) || expectedName.startsWith(shown))) {
+        const tries = Number(sessionStorage.getItem('frwf-tries') || 0);
+        if (tries < 3) {
+          sessionStorage.setItem('frwf-tries', String(tries + 1));
+          sessionStorage.setItem('frwf-job', expectedUrl);
+          location.href = expectedUrl;
+          return { ok: false, reason: 'reloading' };
+        }
+        return { ok: false, reason: 'wrong-profile-name' };
       }
     }
-    return null;
-  }
-
-  async function waitFor(fn, timeoutMs, stepMs) {
-    const end = Date.now() + timeoutMs;
-    while (Date.now() < end) {
-      const v = fn();
-      if (v) return v;
-      await sleep(stepMs || 400);
-    }
-    return fn() || null;
-  }
-
-  // Unfollow on the profile page we are currently on.
-  // anchor = where the Add/Cancel button is, to stay in the profile header.
-  async function unfollowHere(anchor) {
-    const followingBtn = await waitFor(
-      () => findButton(LABELS.following, document, anchor), 10000
-    );
-    if (!followingBtn) {
-      // No Following button: either already not following, or UI changed.
-      return !!findButton(LABELS.follow, document, anchor);
-    }
-
-    followingBtn.click();
-    await sleep(900);
-
-    let unfollowItem = await waitFor(
-      () => findButton(LABELS.unfollow, document, null), 3000, 300
-    );
-    if (unfollowItem) {
-      unfollowItem.click();
-    } else if (!findButton(LABELS.following, document, anchor)) {
-      return true; // Following button toggled straight to Follow.
-    } else {
-      // Fallback: the "..." more-options menu in the profile header.
-      const more = clickables(document).find((el) => {
-        const t = elText(el);
-        const r = el.getBoundingClientRect();
-        const near = !anchor || Math.abs(r.top - anchor.y) < 160;
-        return near && (t.includes('more options') || t.includes('আরও অপশন') || t === 'more');
-      });
-      if (more) {
-        more.click();
-        unfollowItem = await waitFor(
-          () => findButton(LABELS.unfollow, document, null), 3000, 300
-        );
-        if (unfollowItem) unfollowItem.click();
+    if (profileUrl(location.href) !== profileUrl(expectedUrl)) {
+      const tries = Number(sessionStorage.getItem('frwf-tries') || 0);
+      if (tries < 3) {
+        sessionStorage.setItem('frwf-tries', String(tries + 1));
+        sessionStorage.setItem('frwf-job', expectedUrl);
+        location.href = expectedUrl;
+        return { ok: false, reason: 'reloading' };
       }
+      return { ok: false, reason: 'wrong-page' };
     }
-
-    // Verify: Following gone (Follow may appear instead).
-    const done = await waitFor(
-      () => !findButton(LABELS.following, document, anchor), 6000, 400
-    );
-    return !!done;
+    const start = Number(sessionStorage.getItem('frwf-start') || Date.now());
+    sessionStorage.setItem('frwf-start', String(start));
+    const deadline = start + 30000;
+    while (Date.now() < deadline) {
+      const following = await waitFor(
+        () => findByLabel(document, ['following'], 700),
+        Math.min(8000, Math.max(0, deadline - Date.now())));
+      if (following) return clickUnfollow(following);
+      if (findByLabel(document, ['follow'], 700))
+        return { ok: true, reason: 'already-not-following' };
+      if (Date.now() >= deadline) break;
+      sessionStorage.setItem('frwf-job', expectedUrl);
+      location.reload();
+      return { ok: false, reason: 'reloading' };
+    }
+    return { ok: false, reason: 'button-never-appeared' };
   }
 
-  async function handleAddClick(addBtn) {
-    const anchor = centerOf(addBtn);
-    const currentProfile = normalizeProfileUrl(location.href);
-    const card = cardProfileUrl(addBtn);
-    const targetUrl = card ? card.url : currentProfile;
-    if (!targetUrl) return;
 
-    const now = Date.now();
-    if (recent.get(targetUrl) && now - recent.get(targetUrl) < 60000) return;
-    recent.set(targetUrl, now);
-
-    const isMainProfile = currentProfile && targetUrl === currentProfile;
-
-    // If he was already following this person on purpose, do not touch it.
-    let wasFollowing = false;
-    if (isMainProfile) {
-      wasFollowing = !!findButton(LABELS.following, document, anchor);
-    } else if (card) {
-      wasFollowing = !!findButton(LABELS.following, card.card, null);
-    }
-    if (wasFollowing) return;
-
-    // Wait until Facebook confirms the request was sent.
-    const confirmed = await waitFor(() => {
-      if (!addBtn.isConnected) return true;
-      if (!textMatches(elText(addBtn), LABELS.add)) return true;
-      if (findButton(LABELS.cancelRequest, isMainProfile ? document : card.card,
-                     isMainProfile ? anchor : null)) return true;
-      return false;
-    }, 12000);
-    if (!confirmed) {
-      toast('Request পাঠানো নিশ্চিত হয়নি, তাই unfollow করা হয়নি।', false);
-      return;
-    }
-    await sleep(700);
-
-    if (isMainProfile) {
-      const ok = await unfollowHere(anchor);
-      toast(ok
-        ? 'Request গেছে, follow করা হয়নি।'
-        : 'Request গেছে, কিন্তু unfollow করা যায়নি — নিজে একবার দেখো।', ok);
-    } else {
-      // People You May Know / search card: unfollow from the profile
-      // in a background tab, one at a time.
-      chrome.runtime.sendMessage({ type: 'queue-unfollow', url: targetUrl }, () => {
-        void chrome.runtime.lastError;
-      });
-      toast('Request গেছে, unfollow করা হচ্ছে…', true);
-    }
+  function confirmBox(name, url) {
+    return new Promise((resolve) => {
+      document.getElementById('frwf-confirm')?.remove();
+      const d = document.createElement('div');
+      d.id = 'frwf-confirm';
+      d.style.cssText = 'position:fixed;left:50%;top:24px;transform:translateX(-50%);' +
+        'z-index:2147483647;background:#fff;color:#111;padding:16px 18px;border-radius:12px;' +
+        'font:500 15px system-ui;box-shadow:0 6px 24px rgba(0,0,0,.35);max-width:420px';
+      const p = document.createElement('div');
+      p.textContent = 'এই profile-টাই তো? ' + (name || '') + ' — ' + url;
+      const yes = document.createElement('button'); yes.textContent = 'হ্যাঁ, unfollow করো';
+      const no = document.createElement('button'); no.textContent = 'না';
+      yes.style.cssText = 'margin:12px 8px 0 0;padding:8px 14px;border:0;border-radius:8px;background:#1a7f37;color:#fff;font-weight:600;cursor:pointer';
+      no.style.cssText = 'margin-top:12px;padding:8px 14px;border:0;border-radius:8px;background:#ddd;font-weight:600;cursor:pointer';
+      yes.onclick = () => { d.remove(); resolve(true); };
+      no.onclick = () => { d.remove(); resolve(false); };
+      d.append(p, yes, no);
+      document.body.appendChild(d);
+    });
   }
 
-  document.addEventListener('click', (event) => {
+  const recent = new Map();
+  async function onAddClick(addBtn) {
+    if (!chrome.runtime || !chrome.runtime.id || !chrome.storage) return;
+    const { enabled = true } = await chrome.storage.local.get('enabled');
     if (!enabled) return;
-    const btn = event.target.closest && event.target.closest('button, [role="button"]');
-    if (!btn || !textMatches(elText(btn), LABELS.add)) return;
-    handleAddClick(btn).catch(() => {});
+    const current = profileUrl(location.href);
+    const card = cardTarget(addBtn);
+    const target = card ? card.url : (addBtn.getBoundingClientRect().top < 700 ? location.href.split('#')[0] : null);
+    if (!target) { toast('Profile link নিশ্চিত হতে পারিনি, থামলাম।', false); return; }
+    if (Date.now() - (recent.get(target) || 0) < 60000) return;
+    recent.set(target, Date.now());
+    const scope = card ? card.card : document;
+    if (findByLabel(scope, ['following'])) return;
+    const confirmed = await waitFor(() =>
+      !addBtn.isConnected || findByLabel(scope, ['cancel request']) ||
+      !label(addBtn).startsWith('add friend'), 12000, 300);
+    if (!confirmed) { toast('Request নিশ্চিত হয়নি, unfollow করিনি।', false); return; }
+    await sleep(700);
+    const okConfirm = await confirmBox(card ? card.name : '', target);
+    if (!okConfirm) { toast('ঠিক আছে, unfollow করলাম না।', false); return; }
+    chrome.runtime.sendMessage({ type: 'queue-unfollow', url: target, name: card ? card.name : '' }, (ack) => {
+      toast(!chrome.runtime.lastError && ack
+        ? 'Request গেছে, নতুন tab-এ unfollow করা হচ্ছে…'
+        : 'Background সাড়া দেয়নি।', !!ack);
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[role="button"],button');
+    if (btn && label(btn).startsWith('add friend')) onAddClick(btn);
   }, true);
 
-  // Result coming back from a background profile tab.
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'unfollow-result') {
-      toast(msg.ok
-        ? 'Request গেছে, follow করা হয়নি।'
-        : 'Request গেছে, কিন্তু unfollow করা যায়নি — profile-এ গিয়ে নিজে unfollow করো।',
-        msg.ok);
-    }
+  chrome.runtime.onMessage.addListener((msg, _s, sendResponse) => {
+    if (msg.type === 'do-unfollow') { sessionStorage.setItem('frwf-name', msg.name || ''); jobRun(msg.url, msg.name).then(sendResponse); return true; }
+    if (msg.type === 'toast') toast(msg.text, msg.ok);
   });
 
-  // If this tab was opened by the extension to unfollow someone, do it
-  // and report back. Only when the request is really pending.
-  chrome.runtime.sendMessage({ type: 'am-i-queued' }, async (job) => {
-    if (chrome.runtime.lastError || !job || !job.url) return;
-    try {
-      await sleep(1800);
-      const pending = await waitFor(
-        () => findButton(LABELS.cancelRequest, document, null), 12000
-      );
-      if (!pending) {
-        chrome.runtime.sendMessage({ type: 'unfollow-done', ok: false });
-        return;
-      }
-      const ok = await unfollowHere(centerOf(pending));
-      chrome.runtime.sendMessage({ type: 'unfollow-done', ok });
-    } catch (e) {
-      chrome.runtime.sendMessage({ type: 'unfollow-done', ok: false });
-    }
-  });
-}
+  const jobUrl = sessionStorage.getItem('frwf-job');
+  if (jobUrl) {
+    sessionStorage.removeItem('frwf-job');
+    jobRun(jobUrl, sessionStorage.getItem('frwf-name') || '').then((r) => {
+      if (r.reason !== 'reloading')
+        try { chrome.runtime.sendMessage({ type: 'job-result', result: r }); } catch {}
+    });
+  }
+})();

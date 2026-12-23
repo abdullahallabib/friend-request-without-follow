@@ -41,7 +41,7 @@
     "storage",
     "tabs"
   ],
-  "version": "1.0.0",
+  "version": "1.0.1",
   "browser_specific_settings": {
     "gecko": {
       "id": "friend-request-without-follow@abdullahallabib.github.io",

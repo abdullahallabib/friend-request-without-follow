@@ -8,7 +8,7 @@ chrome.storage.local.get({ enabled: true, lastAction: null }, (v) => {
     const when = new Date(v.lastAction.at).toLocaleString();
     last.textContent = (v.lastAction.ok
       ? 'শেষবার: request গেছে, follow হয়নি। '
-      : 'শেষবার: unfollow করা যায়নি। ') + '(' + when + ')';
+      : 'শেষবার: unfollow করা যায়নি। ') + '(' + when + ')' + (v.lastAction.reason ? ' [' + v.lastAction.reason + ']' : '') + (v.lastAction.url ? ' ' + v.lastAction.url : '');
   }
 });
 
