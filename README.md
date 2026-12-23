@@ -41,3 +41,16 @@ pending but you are not following them.
 - Automated clicks always carry a small account risk, never zero. This
   extension only acts after your own manual Add Friend click, one person
   at a time, which keeps that risk low.
+
+## Firefox version
+
+This package is the Firefox build (same code, Firefox manifest:
+`background.scripts` instead of a service worker, plus a Gecko add-on ID).
+
+Temporary test install: open `about:debugging#/runtime/this-firefox`,
+click **Load Temporary Add-on**, and select `manifest.json` in this folder.
+A temporary add-on is removed when Firefox restarts. For a permanent
+install, the add-on must be signed through addons.mozilla.org (free),
+or loaded in Firefox Developer Edition / Nightly / ESR with unsigned
+add-ons allowed. After installing, if Facebook access is not granted
+automatically, allow it in the add-on's Permissions tab.

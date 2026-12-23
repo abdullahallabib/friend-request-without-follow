@@ -1,1 +1,56 @@
-{"action":{"default_icon":{"128":"icons/icon128.png","16":"icons/icon16.png","48":"icons/icon48.png"},"default_popup":"popup.html","default_title":"Friend Request Without Follow"},"background":{"service_worker":"background.js"},"content_scripts":[{"js":["content.js"],"matches":["https://www.facebook.com/*","https://facebook.com/*"],"run_at":"document_idle"}],"description":"Send a Facebook friend request yourself; this automatically unfollows the person right after, so the request stays but the follow does not.","host_permissions":["https://www.facebook.com/*","https://facebook.com/*"],"icons":{"128":"icons/icon128.png","16":"icons/icon16.png","48":"icons/icon48.png"},"manifest_version":3,"name":"Friend Request Without Follow","permissions":["storage","tabs"],"version":"1.0.0"}
+{
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    },
+    "default_popup": "popup.html",
+    "default_title": "Friend Request Without Follow"
+  },
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "https://www.facebook.com/*",
+        "https://facebook.com/*"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "Send a Facebook friend request yourself; this automatically unfollows the person right after, so the request stays but the follow does not.",
+  "host_permissions": [
+    "https://www.facebook.com/*",
+    "https://facebook.com/*"
+  ],
+  "icons": {
+    "128": "icons/icon128.png",
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png"
+  },
+  "manifest_version": 3,
+  "name": "Friend Request Without Follow",
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "version": "1.0.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "friend-request-without-follow@abdullahallabib.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}
